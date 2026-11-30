@@ -1,49 +1,43 @@
 #!/usr/bin/env python3
-"""Put screenshots in a GitHub PR description without committing them to any branch.
+"""Put screenshots in a GitHub PR description, under a ## Screenshots section.
 
-Hidden-ref image hosting: each image is written into the repo's own object store with git
-plumbing (hash-object, mktree, commit-tree) and pushed to a ref outside refs/heads and refs/tags,
-`refs/pr-screenshots/<pr>`. That ref never shows in the branch list, in any PR diff, in Actions
-(push events fire only for branches and tags) or in a normal clone. The images are linked by
-commit SHA as
+The upload is GitHub's own: `gh pr edit --attach` sends each file to GitHub's attachment store
+(the same one a drag-and-drop in the web editor uses) and rewrites the body's reference to it as
 
-    https://github.com/<owner>/<repo>/raw/<sha>/<file>
+    https://github.com/user-attachments/assets/<id>
 
-which redirects a viewer who can see the repo to a short-lived tokened URL, so it works in a
-private repo. (raw.githubusercontent.com links 404 there without a token.)
+For a private repo that URL only loads for a signed-in viewer who can see the repo. Nothing is
+pushed to the repo: no branch, no ref, no repo weight.
 
-Some environments refuse pushes outside refs/heads (some cloud sandboxes and proxies). Then the
-commit goes to a `screenshots/pr-<pr>` branch instead: one extra line in the branch list.
-
-Re-runs build on the previous upload for the same PR (the old commit is the new one's parent), so
-links already posted keep resolving.
+This script only lays out the section: a bold caption and an image per file, inside
+<!-- pr-screenshots:begin/end --> markers, appended to or replacing what is there, then hands the
+body and the files to gh in one call.
 
 Usage:
-  pr-screenshots [options] <image> [image ...]
+  pr-screenshots [options] <file> [file ...]
 
   pr-screenshots before.png after.png                  # PR for the current branch; append to ## Screenshots
   pr-screenshots --caption "Menu, phone" menu.png      # caption for the next file (repeatable)
   pr-screenshots --replace shots/*.png                 # replace the section instead of appending
-  pr-screenshots --pr 12 --print chart.png             # upload and print markdown; leave the body alone
-  pr-screenshots --dry-run shots/*.png
+  pr-screenshots --pr 12 --repo owner/name a.png       # a PR other than the current branch's
+  pr-screenshots --dry-run shots/*.png                 # print the new body, change nothing
 
-Markdown goes to stdout, progress to stderr, so md="$(pr-screenshots --print a.png)" captures
-just the markdown. Run it from inside a clone of the repo.
+For a comment or an issue, call gh directly: `gh pr comment 12 --attach 'chart.png#Timing'`,
+`gh issue create --attach ...`.
 """
 
 import argparse
-import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
-import time
-import urllib.parse
 
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
-LINK_TYPES = {".mp4", ".mov", ".webm", ".pdf"}
-MAX_BYTES = 50 * 1024 * 1024  # GitHub rejects pushed blobs over 100 MB and warns over 50 MB
+VIDEO_TYPES = {".mp4", ".mov", ".webm"}
+# GitHub's attachment limits: 10 MB for images, 100 MB for video on paid plans (10 MB on free).
+MAX_IMAGE = 10 * 1024 * 1024
+MAX_VIDEO = 100 * 1024 * 1024
 
 BEGIN = "<!-- pr-screenshots:begin -->"
 END = "<!-- pr-screenshots:end -->"
@@ -64,8 +58,8 @@ def die(msg):
     sys.exit(1)
 
 
-def run(cmd, input=None, check=True):
-    r = subprocess.run(cmd, input=input, capture_output=True, text=True)
+def run(cmd, check=True):
+    r = subprocess.run(cmd, capture_output=True, text=True)
     if check and r.returncode != 0:
         tail = " ".join((r.stderr or r.stdout).strip().splitlines()[-3:])
         die(f"{' '.join(cmd[:3])} failed: {tail}")
@@ -99,15 +93,12 @@ def merge_body(body, md, replace):
 def parse_args(argv):
     p = argparse.ArgumentParser(
         prog="pr-screenshots",
-        description="Upload images into the repo under a hidden ref and embed them in a PR description.",
+        description="Attach images to a PR with gh and lay them out under ## Screenshots in its description.",
     )
     p.add_argument("--pr", help="PR number (default: the PR for the current branch)")
-    p.add_argument("--repo", help="owner/name (default: the repo gh resolves for this clone)")
-    p.add_argument("--remote", default="origin", help="git remote to push to (default: origin)")
+    p.add_argument("--repo", help="owner/name (default: the repo gh resolves for this directory)")
     p.add_argument("--replace", action="store_true", help="replace the Screenshots section instead of appending")
-    p.add_argument("--print", dest="print_only", action="store_true",
-                   help="upload and print markdown only; don't edit the PR body")
-    p.add_argument("--dry-run", action="store_true", help="show what would happen, change nothing")
+    p.add_argument("--dry-run", action="store_true", help="print the new body, change nothing")
     # --caption pairs with the file that follows it, so parse files and captions by hand.
     known, rest = p.parse_known_args(argv)
     files, captions, pending = [], [], None
@@ -122,6 +113,9 @@ def parse_args(argv):
             continue
         if a.startswith("--caption="):
             pending = a.split("=", 1)[1]
+        elif a == "--print":
+            die("--print is gone: for a comment or issue use `gh pr comment N --attach FILE` "
+                "or `gh issue comment N --attach FILE`.")
         elif a.startswith("-") and a != "-":
             die(f"Unknown option: {a}")
         else:
@@ -132,6 +126,8 @@ def parse_args(argv):
     if not files:
         p.print_usage(sys.stderr)
         sys.exit(1)
+    if len(files) > 50:
+        die("gh attaches at most 50 files per call; split the run.")
     known.files, known.captions = files, captions
     return known
 
@@ -139,17 +135,26 @@ def parse_args(argv):
 def main(argv):
     args = parse_args(argv)
 
-    for f in args.files:
+    if "--attach" not in run(["gh", "pr", "edit", "--help"]).stdout:
+        die("This gh has no `pr edit --attach`. Upgrade it (brew upgrade gh).")
+
+    entries, seen = [], set()
+    for f, cap in zip(args.files, args.captions):
         if not os.path.isfile(f):
             die(f"No such file: {f}")
         ext = os.path.splitext(f)[1].lower()
-        if ext not in IMAGE_TYPES | LINK_TYPES:
-            die(f"Unsupported file type: {f} (supported: {' '.join(sorted(IMAGE_TYPES | LINK_TYPES))})")
-        if os.path.getsize(f) > MAX_BYTES:
-            die(f"Too large: {f} ({os.path.getsize(f) / 1e6:.1f} MB; keep uploads under 50 MB)")
-
-    if run(["git", "rev-parse", "--git-dir"], check=False).returncode != 0:
-        die("Run this from inside a clone of the repo.")
+        if ext not in IMAGE_TYPES | VIDEO_TYPES:
+            die(f"Unsupported file type: {f} (supported: {' '.join(sorted(IMAGE_TYPES | VIDEO_TYPES))})")
+        limit = MAX_VIDEO if ext in VIDEO_TYPES else MAX_IMAGE
+        if os.path.getsize(f) > limit:
+            die(f"Too large: {f} ({os.path.getsize(f) / 1e6:.1f} MB; GitHub takes up to {limit // 2**20} MB)")
+        path = os.path.abspath(f)
+        if path in seen:
+            die(f"Listed twice: {f}")
+        seen.add(path)
+        base = os.path.splitext(os.path.basename(f))[0]
+        caption = cap or re.sub(r"[-_]+", " ", base).strip()
+        entries.append({"path": path, "caption": caption, "video": ext in VIDEO_TYPES})
 
     repo = args.repo or run(["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]).stdout.strip()
     if not repo:
@@ -160,92 +165,46 @@ def main(argv):
         # `gh pr view --repo` needs an explicit selector, so name the current branch.
         branch = run(["git", "branch", "--show-current"], check=False).stdout.strip()
         if branch:
-            r = run(["gh", "pr", "view", branch, "--repo", repo, "--json", "number", "--jq", ".number"], check=False)
-            pr = r.stdout.strip()
+            pr = run(["gh", "pr", "view", branch, "--repo", repo, "--json", "number", "--jq", ".number"],
+                     check=False).stdout.strip()
     if not pr:
-        if not args.print_only:
-            die("No PR for the current branch. Push and open the PR first, or pass --pr N.")
-        pr = f"misc-{int(time.time())}"
+        die("No PR for the current branch. Push and open the PR first, or pass --pr N.")
 
-    ref = f"refs/pr-screenshots/{pr}"
-    fallback_ref = f"refs/heads/screenshots/pr-{pr}"
-
-    # Unique paths within a run; across runs, a re-used name replaces the old file in the new
-    # tree, but the old commit (and its links) stays reachable as the parent.
-    seen, entries = set(), []
-    for f, cap in zip(args.files, args.captions):
-        base, ext = os.path.splitext(os.path.basename(f))
-        path, n = base + ext, 2
-        while path in seen:
-            path, n = f"{base}-{n}{ext}", n + 1
-        seen.add(path)
-        caption = cap or re.sub(r"[-_]+", " ", base).strip()
-        entries.append({"file": f, "path": path, "caption": caption, "image": ext.lower() in IMAGE_TYPES})
-
-    if args.dry_run:
-        for e in entries:
-            log(f"[dry-run] {e['file']} -> {e['path']} ({e['caption']}) on {ref} (fallback {fallback_ref})")
-        if not args.print_only:
-            log(f"[dry-run] would {'replace' if args.replace else 'append to'} ## Screenshots on PR #{pr} in {repo}")
-        return
-
-    log(f"PR #{pr} -> {repo}")
-
-    # Build on whichever ref already holds this PR's screenshots.
-    parent = ""
-    for r_name in (ref, fallback_ref):
-        ls = run(["git", "ls-remote", args.remote, r_name], check=False)
-        if ls.returncode == 0 and ls.stdout.strip():
-            sha = ls.stdout.split()[0]
-            if run(["git", "fetch", "--quiet", args.remote, r_name], check=False).returncode == 0:
-                parent = sha
-                break
-
-    lines = {}
-    if parent:
-        for line in run(["git", "ls-tree", parent]).stdout.splitlines():
-            lines[line.split("\t", 1)[1]] = line
-    for e in entries:
-        blob = run(["git", "hash-object", "-w", e["file"]]).stdout.strip()
-        log(f"  {e['path']} -> blob {blob[:10]}")
-        lines[e["path"]] = f"100644 blob {blob}\t{e['path']}"
-
-    tree = run(["git", "mktree"], input="\n".join(lines.values()) + "\n").stdout.strip()
-    commit_cmd = ["git", "commit-tree", tree, "-m", f"Screenshots for #{pr}"]
-    if parent:
-        commit_cmd[3:3] = ["-p", parent]
-    commit = run(commit_cmd).stdout.strip()
-
-    pushed_to = ref
-    if run(["git", "push", "--quiet", args.remote, f"{commit}:{ref}"], check=False).returncode != 0:
-        log(f"  {ref} refused; falling back to {fallback_ref}")
-        fb = run(["git", "push", "--quiet", "--force", args.remote, f"{commit}:{fallback_ref}"], check=False)
-        if fb.returncode != 0:
-            die(f"Both pushes failed: {' '.join(fb.stderr.strip().splitlines()[-3:])}")
-        pushed_to = fallback_ref
-    log(f"  commit {commit[:10]} on {pushed_to}")
-
+    # gh rewrites a body reference that spells the file the same way --attach does, so both use
+    # the absolute path. Video becomes a player and takes no alt text.
     md = ""
     for e in entries:
-        url = f"https://github.com/{repo}/raw/{commit}/{urllib.parse.quote(e['path'])}"
-        if e["image"]:
-            md += f"**{e['caption']}**\n\n![{e['caption']}]({url})\n\n"
-        else:
-            md += f"**{e['caption']}**\n\n[{e['caption']}]({url})\n\n"
-
-    print(md.rstrip() + "\n")
-    if args.print_only:
-        return
+        ref = f"![]({e['path']})" if e["video"] else f"![{e['caption']}]({e['path']})"
+        md += f"**{e['caption']}**\n\n{ref}\n\n"
 
     body = run(["gh", "pr", "view", pr, "--repo", repo, "--json", "body", "--jq", ".body"]).stdout
     new_body = merge_body(body, md, args.replace)
 
+    if args.dry_run:
+        log(f"[dry-run] PR #{pr} in {repo}; would attach {len(entries)} file(s). New body:\n")
+        print(new_body)
+        return
+
+    log(f"PR #{pr} -> {repo}: attaching {len(entries)} file(s)")
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as tmp:
         tmp.write(new_body + "\n")
+    cmd = ["gh", "pr", "edit", pr, "--repo", repo, "--body-file", tmp.name]
+    for e in entries:
+        cmd += ["--attach", e["path"]]
     try:
-        run(["gh", "pr", "edit", pr, "--repo", repo, "--body-file", tmp.name])
+        r = run(cmd, check=False)
     finally:
         os.unlink(tmp.name)
+    if r.returncode != 0:
+        # gh still saves the body with whatever did upload; say so rather than hide it.
+        die(f"gh pr edit failed (some files may have attached): {(r.stderr or r.stdout).strip()}")
+
+    final = run(["gh", "pr", "view", pr, "--repo", repo, "--json", "body", "--jq", ".body"]).stdout
+    left = [e["path"] for e in entries if e["path"] in final]
+    if left:
+        die("gh did not rewrite these references (they still point at local files):\n  " + "\n  ".join(left))
+    m = MARKED.search(final)
+    print((m.group(0) if m else final).strip())
     log(f"PR #{pr} updated with {len(entries)} file(s)")
 
 
