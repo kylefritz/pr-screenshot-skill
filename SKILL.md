@@ -83,6 +83,20 @@ be another PR. In a worktree, run it from the worktree or pass `--pr N`.
 3. **Captions are by hand.** When a later change renumbers or moves what the screenshots show,
    re-shoot and re-run with `--replace`, then read each caption against its image.
 
+## Getting an image back
+
+To reuse a PR's screenshot (say, in a What's New entry), download its attachment URL with gh's
+token. That works for private repos:
+
+```sh
+curl -sL -H "Authorization: Bearer $(gh auth token)" -o shot.png \
+  https://github.com/user-attachments/assets/<id>
+```
+
+For an older hidden-ref link (`github.com/<owner>/<repo>/raw/<sha>/<file>`):
+`git fetch origin '+refs/pr-screenshots/*:refs/pr-screenshots/*'`, then
+`git show <sha>:<file> > shot.png`.
+
 ## Older PRs: hidden-ref images
 
 Before gh had `--attach`, this skill stored images on hidden refs (`refs/pr-screenshots/<pr>`,
