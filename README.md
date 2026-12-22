@@ -42,18 +42,21 @@ as a chart".
 Run it after the PR exists, from a clone of the repo (or pass `--repo`):
 
 ```text
-pr-screenshots [--pr N] [--repo owner/name] [--replace] [--dry-run]
-               [--caption TEXT] FILE [[--caption TEXT] FILE ...]
+pr-screenshots [--pr N|URL] [--repo owner/name] [--replace] [--dry-run]
+               FILE[=CAPTION] [FILE[=CAPTION] ...]
 ```
 
 | Example | What it does |
 |---|---|
 | `pr-screenshots before.png after-phone.png` | attach to the current branch's PR and append to `## Screenshots` |
-| `pr-screenshots --caption "Cart, phone, empty" cart.png` | caption the next file (default caption: the file name) |
+| `pr-screenshots 'cart.png=Cart, phone, empty'` | caption a file (default caption: the file name); `--caption TEXT` before the file does the same |
+| `pr-screenshots --pr https://github.com/owner/name/pull/12 a.png` | any PR, from any folder |
 | `pr-screenshots --replace shots/*.png` | replace the section instead of appending |
 | `pr-screenshots --dry-run shots/*.png` | print the new description, change nothing |
 
-png, jpg, gif, webp and svg embed (up to 10 MB); mp4, mov and webm become players (up to 100 MB).
+png, jpg, gif, webp and svg embed (up to 10 MB); mp4, mov and webm become players (up to 100 MB,
+or 10 MB if the repo's owner is on a free plan). File names can have spaces, commas and
+parentheses. A file that fails to upload is named, left out of the PR, and the exit code is 1.
 For a comment or an issue, use gh directly: `gh pr comment 12 --attach './chart.png#alt text'`.
 
 ## What's in here
@@ -62,6 +65,15 @@ For a comment or an issue, use gh directly: `gh pr comment 12 --attach './chart.
 |---|---|
 | `SKILL.md` | the instructions Claude follows: when to take screenshots, how, and how to check them |
 | `scripts/pr-screenshots` | lays out the Screenshots section and calls `gh pr edit --attach` (Python 3, standard library only) |
+| `tests/` | `python3 -m unittest discover tests`, against a stand-in `gh` |
+
+## Event log (off unless you turn it on)
+
+If the folder `~/.local/state/skill-events` (or `$SKILL_EVENTS_DIR`) exists, each run adds one
+line to `pr-screenshots.jsonl` there: the time, the operation, whether it worked, how long it
+took, how many images and videos, and a short error class. No file names, captions, repos or PR
+numbers, and nothing leaves your computer. The script never creates the folder, so without it
+nothing is written.
 
 ## License
 
