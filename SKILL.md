@@ -30,14 +30,16 @@ repo, or pass `--repo`:
 
 ```sh
 pr-screenshots before.png after-phone.png            # PR for the current branch; appends to ## Screenshots
-pr-screenshots --caption "Menu, phone, empty cart" menu.png
+pr-screenshots 'menu.png=Menu, phone, empty cart'    # caption on the file; or --caption TEXT before it
 pr-screenshots --replace shots/*.png                 # redo the whole section
-pr-screenshots --pr 12 --repo owner/name chart.png   # another PR
+pr-screenshots --pr 12 --repo owner/name chart.png   # another PR, or from outside a clone (--pr also takes the URL)
 pr-screenshots --dry-run shots/*.png                 # print the new body, change nothing
 ```
 
 Images (png, jpg, gif, webp, svg) embed with the caption as alt text; video (mp4, mov, webm)
-becomes a player. GitHub takes images up to 10 MB and video up to 100 MB.
+becomes a player. GitHub takes images up to 10 MB and video up to 100 MB (10 MB if the repo's
+owner is on a free plan). Any file name works, spaces and parentheses included. If an upload
+fails, the script says which file, leaves it out of the PR and exits 1.
 
 Plain `gh` is fine too, especially for comments and issues:
 
@@ -48,7 +50,9 @@ gh pr edit 12 --attach ./after.png          # no body flag: appended to the end 
 ```
 
 When the body already references a file by the same path given to `--attach`
-(`![Empty cart](./empty.png)`), gh swaps in the uploaded URL there instead of appending.
+(`![Empty cart](./empty.png)`), gh swaps in the uploaded URL there instead of appending. In plain
+`gh`, a path with a space or a parenthesis needs angle brackets, `![Cart](<./empty cart.png>)`;
+otherwise the image lands at the end of the body and the local path stays in the text.
 
 **Run it from the right checkout.** With no `--pr`, the script picks the PR for the current
 directory's branch. From the main checkout, that's whatever branch is checked out there, which can
@@ -62,7 +66,7 @@ be another PR. In a worktree, run it from the worktree or pass `--pr N`.
 - **Show the state the PR is about**: the empty state, the open menu, the error, the toggle
   switched on, not just the page's first screen.
 - **Name files for what they show** (`after-phone-empty-cart.png`, not `shot1.png`); the name
-  becomes the default caption. Pass `--caption` for anything the name can't say.
+  becomes the default caption. Write a caption (`file.png=Caption`) for anything the name can't say.
 - **Look at every image yourself before uploading.** A screenshot of a spinner, a login wall or
   the wrong page is worse than none.
 - **Check what's in the frame.** In a public repo anyone can see the images, and an uploaded
