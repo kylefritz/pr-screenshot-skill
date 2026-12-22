@@ -73,6 +73,10 @@ class PrScreenshots(unittest.TestCase):
         for caption in ("**Closed (x=1&y=0)**", "**Open #2**", "**Half open**"):
             self.assertIn(caption, self.body.read_text())
 
+    def test_double_colon_caption_and_short_repo_flag(self):
+        self.run_script("--pr", "12", "-R", "octo/site", f"{self.shot('a.jpg')}::Buy: or build")
+        self.assertIn("**Buy: or build**", self.body.read_text())
+
     def test_a_real_file_name_wins_over_the_caption_syntax(self):
         self.shot("a.png")
         self.run_script("--pr", "7", self.shot("a.png=b.png"))

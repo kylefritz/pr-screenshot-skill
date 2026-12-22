@@ -99,11 +99,11 @@ def run(cmd, check=True):
 
 
 def split_caption(arg):
-    """'shot.png=Caption' (also '#', as gh writes it, and ':') -> (path, caption). A file that
+    """'shot.png=Caption' (also '#', as gh writes it, ':' and '::') -> (path, caption). A file that
     exists under the whole name wins."""
     if not os.path.isfile(arg):
         types = "|".join(re.escape(t) for t in sorted(IMAGE_TYPES | VIDEO_TYPES))
-        m = re.match(rf"(.+?(?:{types}))[=#:](.+)", arg, re.I | re.S)
+        m = re.match(rf"(.+?(?:{types}))(?:=|#|::?)(.+)", arg, re.I | re.S)
         if m:
             return m[1], m[2].strip()
     return arg, None
@@ -139,7 +139,7 @@ def parse_args(argv):
         description="Attach images to a PR with gh and lay them out under ## Screenshots in its description.",
     )
     p.add_argument("--pr", help="PR number or URL (default: the PR for the current branch)")
-    p.add_argument("--repo", help="owner/name (default: the repo gh resolves for this directory)")
+    p.add_argument("-R", "--repo", help="owner/name (default: the repo gh resolves for this directory)")
     p.add_argument("--replace", action="store_true", help="replace the Screenshots section instead of appending")
     p.add_argument("--dry-run", action="store_true", help="print the new body, change nothing")
     # --caption pairs with the file that follows it, so parse files and captions by hand.
@@ -205,7 +205,8 @@ def check_files(files, captions):
     entries, seen = [], set()
     for f, cap in zip(files, captions):
         if not os.path.isfile(f):
-            die(f"No such file: {f}", "no_such_file")
+            hint = "" if os.path.splitext(f)[1] else "\nTo caption a file, write it on the file: shot.png=Caption"
+            die(f"No such file: {f}{hint}", "no_such_file")
         ext = os.path.splitext(f)[1].lower()
         if ext not in IMAGE_TYPES | VIDEO_TYPES:
             die(f"Unsupported file type: {f} (supported: {' '.join(sorted(IMAGE_TYPES | VIDEO_TYPES))})",
